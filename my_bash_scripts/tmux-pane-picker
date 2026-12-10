@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Pick any tmux pane with fzf (live preview) and switch to it.
+# Bound in byobu-config/keybindings.tmux to run inside display-popup.
+#
+# byobu attaches through grouped sessions, so the same pane appears once per
+# session in the group; keep one row per pane_id, preferring the current session.
+# display-popup does not expand formats in its command, so ask tmux here.
+cur=$(tmux display-message -p '#{session_name}')
+client=$(tmux display-message -p '#{client_name}')
+
+target=$(
+  tmux list-panes -a -F $'#{pane_id}\t#{session_name}:#{window_index}.#{pane_index}\t#{session_name}\t#{window_name}\t#{pane_title}\t#{pane_current_command}\t#{b:pane_current_path}' |
+    awk -F'\t' -v cur="$cur" '{ print ($3 == cur ? 0 : 1) "\t" $0 }' |
+    sort -s -t$'\t' -k1,1 |
+    awk -F'\t' '!seen[$2]++' |
+    cut -f3,5- |
+    fzf --reverse --delimiter=$'\t' --with-nth=2.. \
+        --preview 'tmux capture-pane -ep -t {1}' --preview-window=right:55% |
+    cut -f1
+)
+[ -n "$target" ] || exit 0
+
+session=${target%%:*}
+if [ "$session" != "$cur" ]; then
+  tmux switch-client ${client:+-c "$client"} -t "$session"
+fi
+tmux select-window -t "${target%.*}" && tmux select-pane -t "$target"

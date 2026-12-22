@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Restore sound after a gdm restart or similar interruption (PipeWire).
+# Default: stop PipeWire, force-reload all snd_* kernel modules (needs sudo),
+#          start PipeWire again.
+# --soft:  just restart the user's PipeWire services (try this first).
+#
+# WirePlumber must be started explicitly: it is bound to pipewire.service, so
+# it stops when PipeWire is killed, but socket activation only revives PipeWire.
+# Without WirePlumber there are no sinks at all.
+set -euo pipefail
+
+services=(pipewire.service pipewire-pulse.service wireplumber.service)
+sockets=(pipewire.socket pipewire-pulse.socket)
+
+log() { printf '[restore-sound] %s\n' "$*"; }
+
+usage() { echo "Usage: restore-sound [--soft]"; }
+
+soft=0
+case "${1-}" in
+    "") ;;
+    --soft) soft=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+if (( EUID == 0 )); then
+    log "run this as your normal user; it calls sudo itself when needed" >&2
+    exit 1
+fi
+
+# Succeeds once at least one real (non-dummy) output exists.
+wait_for_sinks() {
+    local sinks
+    for _ in {1..10}; do
+        sinks=$(timeout 5 pactl list short sinks 2>/dev/null | awk '$2 != "auto_null" {print $2}' || true)
+        if [[ -n "$sinks" ]]; then
+            log "outputs:"
+            printf '%s\n' "$sinks" | sed 's/^/    /'
+            log "default sink: $(pactl get-default-sink)"
+            return 0
+        fi
+        sleep 1
+    done
+    log "WARNING: no outputs found; check: systemctl --user status ${services[*]}"
+    return 1
+}
+
+if (( soft )); then
+    log "restarting PipeWire services"
+    systemctl --user restart "${services[@]}"
+    wait_for_sinks
+    log "soft restart done; test sound now, or rerun without --soft for a full reload"
+    exit 0
+fi
+
+# Authenticate before touching anything, so a failed sudo leaves sound alone.
+log "module reload needs root"
+sudo -v
+
+start_audio() { systemctl --user start "${sockets[@]}" "${services[@]}"; }
+trap start_audio EXIT   # bring audio back even if interrupted or failing
+
+# Stop the sockets too, or apps would reactivate PipeWire during the reload.
+log "stopping PipeWire so it releases the devices"
+systemctl --user stop "${sockets[@]}" "${services[@]}"
+
+log "running 'alsa force-reload' (unload + reload of all snd_* modules)"
+# Non-fatal: it returns an error if any module was busy and stayed loaded.
+sudo /usr/sbin/alsa force-reload || log "WARNING: alsa force-reload reported a failure; continuing"
+sleep 1
+
+log "starting PipeWire services"
+start_audio
+trap - EXIT
+
+wait_for_sinks
+log "done; test sound now (if Chrome/Slack stay silent: restore-chromium-audio)"

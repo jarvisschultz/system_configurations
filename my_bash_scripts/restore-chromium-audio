@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Kill the Audio Service utility process in every running Chromium-based app
+# (Chrome, Slack, VS Code, Electron apps, ...) so each one re-enumerates
+# audio devices without losing tabs/state.
+set -euo pipefail
+
+mapfile -t pids < <(pgrep -f 'utility-sub-type=audio\.mojom\.AudioService' || true)
+
+if (( ${#pids[@]} == 0 )); then
+    echo "[restore-chromium-audio] no audio-service processes found"
+    exit 0
+fi
+
+for pid in "${pids[@]}"; do
+    # Identify the parent app from the --user-data-dir or the exe path.
+    args=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || echo "")
+    label=$(echo "$args" | grep -oE -- '--user-data-dir=[^ ]+' | head -1 | sed 's|.*/||')
+    if [[ -z "$label" ]]; then
+        label=$(readlink -f "/proc/$pid/exe" 2>/dev/null | awk -F/ '{print $(NF-1)"/"$NF}')
+    fi
+    echo "[restore-chromium-audio] killing PID $pid ($label)"
+    kill "$pid" 2>/dev/null || true
+done
+
+echo "[restore-chromium-audio] done — each app will respawn its audio service"

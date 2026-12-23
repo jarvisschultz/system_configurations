@@ -11,15 +11,43 @@ if (( ${#pids[@]} == 0 )); then
     exit 0
 fi
 
+is_audio_service() {
+    # A zombie or vanished process has no cmdline, so it counts as exited.
+    tr '\0' ' ' 2>/dev/null < "/proc/$1/cmdline" \
+        | grep -q 'utility-sub-type=audio\.mojom\.AudioService'
+} 2>/dev/null
+
+wait_for_exit() {
+    local _
+    for _ in {1..15}; do
+        is_audio_service "$1" || return 0
+        sleep 0.2
+    done
+    return 1
+}
+
+failed=0
 for pid in "${pids[@]}"; do
     # Identify the parent app from the --user-data-dir or the exe path.
     args=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || echo "")
-    label=$(echo "$args" | grep -oE -- '--user-data-dir=[^ ]+' | head -1 | sed 's|.*/||')
+    label=$(echo "$args" | grep -oE -- '--user-data-dir=[^ ]+' | head -1 | sed 's|.*/||' || true)  # Chrome has no --user-data-dir
     if [[ -z "$label" ]]; then
-        label=$(readlink -f "/proc/$pid/exe" 2>/dev/null | awk -F/ '{print $(NF-1)"/"$NF}')
+        label=$(readlink -f "/proc/$pid/exe" 2>/dev/null | awk -F/ '{print $(NF-1)"/"$NF}' || true)
     fi
     echo "[restore-chromium-audio] killing PID $pid ($label)"
     kill "$pid" 2>/dev/null || true
+    if ! wait_for_exit "$pid"; then
+        echo "[restore-chromium-audio] PID $pid ignored SIGTERM, sending SIGKILL"
+        kill -KILL "$pid" 2>/dev/null || true
+        if ! wait_for_exit "$pid"; then
+            echo "[restore-chromium-audio] ERROR: PID $pid is still running" >&2
+            failed=1
+        fi
+    fi
 done
 
+if (( failed )); then
+    exit 1
+fi
 echo "[restore-chromium-audio] done — each app will respawn its audio service"
+echo "[restore-chromium-audio] reload any open meeting tab so it re-lists devices"
